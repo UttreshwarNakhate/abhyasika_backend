@@ -528,6 +528,8 @@ Terminal: `confirmed` (except admin cancel), `rejected`, `cancelled`. `expired` 
 
 Payment state (separate): `created → submitted → paid | failed`; on-site: `created → paid`.
 
+> **Superseded 2026-12-05:** payment states are now `pending / awaiting_verification / verified / rejected / expired / cancelled`, late payments flag the booking for resolution instead of `late_conflict`, and pricing is standard price + on-site extra charge. See [database-schema.md §8](database-schema.md).
+
 ### 6.8 Booking sequence (online QR)
 
 ```mermaid

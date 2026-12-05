@@ -12,7 +12,7 @@ export async function listPayments(query: ListPaymentsQuery) {
   if (overdue === true) {
     const { verificationSlaHours } = await getSettings();
     // Overdue = still waiting for owner verification beyond the SLA.
-    filters.status = 'submitted';
+    filters.status = 'awaiting_verification';
     filters.submittedBefore = new Date(Date.now() - verificationSlaHours * 3_600_000);
   }
 

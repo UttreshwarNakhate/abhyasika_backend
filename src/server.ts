@@ -2,7 +2,7 @@ import type { Server } from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
-import { disconnectDatabase } from './db/prisma.js';
+import { assertUtcSession, disconnectDatabase } from './db/prisma.js';
 import { JOBS } from './jobs/index.js';
 import { startScheduler } from './jobs/scheduler.js';
 
@@ -10,7 +10,26 @@ const app = createApp();
 
 const server: Server = app.listen(env.PORT, () => {
   logger.info({ port: env.PORT, docs: env.API_DOCS_ENABLED }, 'Abhyasika API listening');
+  verifyDatabaseTimeZone();
 });
+
+/**
+ * Wrong session time zone silently corrupts every timestamp (holds, OTPs, audit), so it is fatal.
+ * An unreachable database is not: readiness reports it and the check simply did not run.
+ */
+function verifyDatabaseTimeZone(): void {
+  assertUtcSession().then(
+    (tz) => logger.info({ tz }, 'Database session time zone verified'),
+    (err: unknown) => {
+      if (err instanceof Error && err.message.includes('TimeZone')) {
+        logger.fatal({ err }, 'Database session time zone is not UTC');
+        void shutdown('database-timezone', 1);
+      } else {
+        logger.warn({ err }, 'Could not verify the database time zone (database unreachable?)');
+      }
+    },
+  );
+}
 
 // Render's proxy keeps connections alive for up to 60s; our keep-alive must outlast it so the
 // proxy never reuses a socket we already closed (which surfaces as random 502s).

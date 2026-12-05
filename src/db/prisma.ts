@@ -40,6 +40,24 @@ export async function pingDatabase(timeoutMs = 2_000): Promise<void> {
   }
 }
 
+const UTC_ZONES = new Set(['UTC', 'Etc/UTC', 'UCT', 'Etc/UCT', 'Universal', 'Etc/Universal', 'Zulu', 'Etc/Zulu', 'GMT', 'Etc/GMT']);
+
+/**
+ * The pg driver adapter exchanges timestamptz values as offset-less UTC text, so the session
+ * TimeZone must be UTC or every stored instant is shifted (see migration
+ * 20261206000000_database_timezone_utc). Returns the session time zone; throws if it is not UTC.
+ */
+export async function assertUtcSession(): Promise<string> {
+  const rows = await prisma.$queryRaw<{ tz: string }[]>`SELECT current_setting('TimeZone') AS tz`;
+  const tz = rows[0]?.tz ?? 'unknown';
+  if (!UTC_ZONES.has(tz)) {
+    throw new Error(
+      `PostgreSQL session TimeZone is "${tz}", expected UTC. Run the migrations (prisma migrate deploy) or ALTER DATABASE <name> SET timezone TO 'UTC', then reconnect.`,
+    );
+  }
+  return tz;
+}
+
 export async function disconnectDatabase(): Promise<void> {
   await prisma.$disconnect();
 }

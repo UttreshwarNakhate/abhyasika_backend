@@ -10,7 +10,8 @@ export function paymentAdminRoutes(basePath: string): Router {
         method: 'get',
         path: '/',
         summary: 'List/filter payment attempts',
-        description: 'Use overdue=true for UTRs awaiting owner verification past the SLA, lateConflict=true for paid-after-reassignment cases needing refunds.',
+        description:
+          'Use overdue=true for claims awaiting vendor verification past the SLA. Payments received after the seat was re-assigned are flagged on the booking: GET /admin/bookings?needsResolution=true.',
         schemas: { query: listPaymentsQuery },
       },
       c.list,

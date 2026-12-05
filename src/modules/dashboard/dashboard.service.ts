@@ -18,7 +18,8 @@ export async function getAdminDashboard() {
       ownersPendingReview: s.ownersByStatus.pending ?? 0,
       librariesPendingReview: s.librariesByStatus.pending ?? 0,
       overdueVerifications: s.overdueVerifications,
-      lateConflicts: s.lateConflicts,
+      /** Open exception cases, e.g. money received after the seat was re-assigned. */
+      bookingsNeedingResolution: s.bookingsNeedingResolution,
       commissionNotConfigured: settings.commissionBp === null,
     },
     /** Confirmed bookings only. Owners hold the money in V1; commission is a receivable. */

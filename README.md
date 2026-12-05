@@ -55,7 +55,7 @@ OTP limits (env-configurable): 5-minute expiry, 5 wrong attempts per code, 30-se
 
 ## Conventions
 
-- **Surfaces:** one router per client in `src/routes/`: `auth.ts` (login + `/me`), `admin.ts`, then `vendor.ts`, `student.ts`. The surface
+- **Surfaces:** one router per client in `src/routes/`: `auth.ts` (login + `/me`), `admin.ts`, `vendor.ts` (`/owner`), `public.ts` (catalogue, no login), then `student.ts`. The surface
   router applies `authenticate` + `requireRole(...)` once for everything it mounts.
 - **Layers per domain module** (`src/modules/<domain>/`):
   `x.<surface>.routes.ts` → `x.<surface>.controller.ts` → `x.service.ts` → `x.repository.ts`, plus `x.schema.ts` (Zod).

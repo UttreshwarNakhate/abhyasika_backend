@@ -38,7 +38,24 @@ export const ERROR_CODES = {
 
   // Owners & libraries
   OWNER_NOT_APPROVED: { status: 409, message: 'The library owner is not approved' },
+  OWNER_ALREADY_REGISTERED: { status: 409, message: 'You are already registered as a library owner' },
+  OWNER_SUSPENDED: { status: 403, message: 'Your owner account is suspended; changes are not allowed' },
   LIBRARY_INCOMPLETE: { status: 422, message: 'The library is not ready for approval' },
+  LIBRARY_ALREADY_EXISTS: { status: 409, message: 'You already have a library (one library per owner)' },
+  LIBRARY_SUSPENDED: { status: 409, message: 'This library is suspended; changes are not allowed' },
+
+  LIBRARY_NOT_ACCEPTING_BOOKINGS: { status: 409, message: 'This library is not accepting bookings right now' },
+
+  // Seats, blocks & availability
+  SEAT_LIMIT_REACHED: { status: 422, message: 'The library has reached the maximum number of seats' },
+  SEAT_LAYOUT_CONFLICT: { status: 409, message: 'A seat with this label or position already exists' },
+  SEAT_HAS_BOOKINGS: { status: 409, message: 'The seat has current or upcoming bookings' },
+  SEAT_ALREADY_BLOCKED: { status: 409, message: 'The seat is already blocked for some of these dates' },
+  DATE_OUT_OF_RANGE: { status: 422, message: 'The date is outside the allowed range' },
+
+  // Pricing & payment settings
+  PRICE_NOT_CONFIGURED: { status: 422, message: 'No price is configured for this seat type and plan' },
+  PAYMENT_MODE_REQUIRED: { status: 409, message: 'At least one payment mode must stay enabled' },
 
   // Finance
   SETTLEMENT_ALREADY_RECORDED: { status: 409, message: 'A settlement with this reference is already recorded' },

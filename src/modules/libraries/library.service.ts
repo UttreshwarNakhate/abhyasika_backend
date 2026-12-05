@@ -35,9 +35,12 @@ const LIBRARY_MESSAGES: Record<LibraryAction, { title: string; body: (name: stri
   reinstate: { title: 'Library reinstated', body: (n) => `${n} has been reinstated.` },
 };
 
-function toLibraryDetail(row: LibraryDetailRow) {
+/** API shape of a library: decimals as numbers, times as HH:MM, prices with the on-site total. */
+export function toLibraryDetail(row: LibraryDetailRow) {
   return {
     ...row,
+    // Breakdown per plan: online (vendor QR) = standard price; on-site = standard + extra charge.
+    prices: row.prices.map((p) => ({ ...p, onSitePricePaise: p.pricePaise + p.onSiteExtraPaise })),
     latitude: row.latitude === null ? null : Number(row.latitude),
     longitude: row.longitude === null ? null : Number(row.longitude),
     openingTime: toTimeOfDay(row.openingTime),

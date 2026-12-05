@@ -1,8 +1,9 @@
 # Abhyasika — Database Schema & Table Mapping (V1)
 
-Status: **Applied** (migrations `20261124105531_init` and `20261125000000_manual_constraints`, verified with no drift on 2026-11-25). Sources: [`/table.md`](../../table.md), [Phase 0 review](phase-0-architecture-review.md).
+Status: **Applied** (migrations `20261124105531_init`, `20261125000000_manual_constraints` and `20261205000000_payment_pricing_v1`, verified with no drift on 2026-12-05). Sources: [`/table.md`](../../table.md), [Phase 0 review](phase-0-architecture-review.md).
 Files: [`prisma/schema.prisma`](../prisma/schema.prisma) (tables, keys, FKs, indexes) and
-[`manual_constraints/migration.sql`](../prisma/migrations/20261125000000_manual_constraints/migration.sql) (CHECK, EXCLUDE, triggers, role seed).
+[`manual_constraints/migration.sql`](../prisma/migrations/20261125000000_manual_constraints/migration.sql) (CHECK, EXCLUDE, triggers, role seed) and
+[`payment_pricing_v1/migration.sql`](../prisma/migrations/20261205000000_payment_pricing_v1/migration.sql) (payment & pricing model, see §8).
 
 ## 1. Table ↔ model mapping
 
@@ -16,11 +17,11 @@ Files: [`prisma/schema.prisma`](../prisma/schema.prisma) (tables, keys, FKs, ind
 | 6 | `owner_profiles` | `OwnerProfile` | table.md | owners | Owner approval workflow, commission override |
 | 7 | `device_tokens` | `DeviceToken` | table.md | notifications | FCM tokens |
 | 8 | `libraries` | `Library` | table.md | libraries | Library details, status, payment settings |
-| 9 | `library_prices` | `LibraryPrice` | **added** | libraries | Price matrix: seat type × booking type × payment mode |
+| 9 | `library_prices` | `LibraryPrice` | **added** | libraries | Vendor prices: seat type × plan → standard price + on-site extra charge |
 | 10 | `seats` | `Seat` | table.md | seats | Seat grid, type, active/inactive |
 | 11 | `seat_blocks` | `SeatBlock` | **added** | seats | Date-ranged seat blocking |
 | 12 | `bookings` | `Booking` | table.md | bookings | Reservation, state, frozen financial snapshot |
-| 13 | `payments` | `Payment` | table.md | payments | Payment attempts (online QR / on-site) |
+| 13 | `payments` | `Payment` | table.md | payments | Payment attempts (online QR / on-site): claimed vs received amount, verification |
 | 14 | `payouts` | `Payout` | table.md | finance | Append-only owner ↔ platform settlement ledger |
 | 15 | `settings` | `Setting` | table.md | admin | Typed key/value platform config |
 | 16 | `notifications` | `Notification` | table.md | notifications | In-app notification + push outbox |
@@ -50,7 +51,7 @@ All 13 `table.md` names are kept unchanged. 12 PostgreSQL enums are defined (`bo
 | `users` | `bookings` | 1—N | `student_id` → `id` | Restrict | Student's bookings |
 | `libraries` | `bookings` | 1—N | `library_id` → `id` | Restrict | Library's bookings (denormalised) |
 | `seats` | `bookings` | 1—N | **(`seat_id`, `library_id`) → (`id`, `library_id`)** | Restrict | Seat must belong to the booking's library |
-| `users` | `bookings` | 1—N | `confirmed_by`, `cancelled_by` → `id` | Restrict | Owner/admin who acted |
+| `users` | `bookings` | 1—N | `confirmed_by`, `cancelled_by`, `resolved_by` → `id` | Restrict | Owner/admin who acted |
 | `bookings` | `payments` | 1—N | **(`booking_id`, `library_id`) → (`id`, `library_id`)** | Restrict | Attempts for a booking; library must match |
 | `libraries` | `payments` | 1—N | `library_id` → `id` | Restrict | Owner payment queries, UTR uniqueness |
 | `users` | `payments` | 1—N | `verified_by` → `id` | Restrict | Owner who verified |
@@ -99,7 +100,7 @@ Every table has the same four columns:
 
 - **No foreign keys on `*_by`.** Users are never deleted, so an FK adds little integrity. It would also need 34 back-relations
   on `User` and couple every module to it. Who did what on sensitive actions is recorded in `audit_logs`.
-  Action-specific actors keep their FKs: `reviewed_by`, `confirmed_by`, `cancelled_by`, `verified_by`, `removed_by`.
+  Action-specific actors keep their FKs: `reviewed_by`, `confirmed_by`, `cancelled_by`, `resolved_by`, `verified_by`, `removed_by`.
 - **Merged columns** (same meaning, so no duplicates): `user_roles.granted_by` → `created_by`;
   `audit_logs.actor_user_id` → `created_by`. `seat_blocks.created_by`, `payouts.created_by` and `settings.updated_by` became stamps.
 - **Append-only tables** (`payouts`, `audit_logs`): the trigger runs on INSERT only, so `updated_*` always equal `created_*`.
@@ -116,9 +117,14 @@ Every table has the same four columns:
 | No overlapping active blocks per seat | Same pattern, `WHERE removed_at IS NULL` | manual migration |
 | One unpaid hold per student [PCC B4] | `EXCLUDE USING btree (student_id =) WHERE pending_payment` | manual migration |
 | UTR used once per library (live payments) | `EXCLUDE USING btree (library_id =, payer_reference =)` | manual migration |
-| One paid / one open payment per booking | `EXCLUDE USING btree (booking_id =)` with status predicates | manual migration |
+| One verified / one open payment per booking | `EXCLUDE USING btree (booking_id =)` with status predicates | manual migration |
+| Payment amount = booking amount; booking, channel, claimed and received amounts immutable | `payments_guard_amounts` trigger | payment_pricing_v1 |
+| `verified` needs verifier, time and received amount; online claim needs claimed amount | CHECK | payment_pricing_v1 |
+| Extra charge ≥ 0 and only on on-site bookings; `amount = unit × quantity + extra` | CHECK | payment_pricing_v1 |
+| Resolution case: flag + reason together; closing needs actor + time + note, only if flagged | CHECK | payment_pricing_v1 |
+| One price row per seat type × plan; extra charge ≥ 0 | Unique index, CHECK | schema.prisma, payment_pricing_v1 |
 | Bank reference recorded once per direction | `EXCLUDE USING btree (direction =, reference =)` | manual migration |
-| `commission + owner_amount = amount`, `amount = unit × quantity` | CHECK | manual migration |
+| `commission + owner_amount = amount` | CHECK | manual migration |
 | Reservation + financial snapshot immutable | `BEFORE UPDATE` trigger | manual migration |
 | Bookings/payments never deleted; payouts/audit logs append-only | Triggers | manual migration |
 | Reversal exactly cancels one entry of same owner/direction | `BEFORE INSERT` trigger | manual migration |
@@ -144,13 +150,13 @@ enforced). Overlap checks use `daterange(...)` inside the EXCLUDE constraints, w
 |---|---|---|---|
 | Roles | `users.role` enum | `roles` + `user_roles` per table.md | Multiple roles per person |
 | Owner status | `approval_status` (3 values) | `owner_status` + `suspended`, `reviewed_by` | Admin suspension, audit |
-| Library prices | 2 price columns on `libraries`, overrides on `seats` | `library_prices` | Online vs on-site prices (§7.7) |
+| Library prices | 2 price columns on `libraries`, overrides on `seats` | `library_prices`: standard price + on-site extra per seat type × plan | Online vs on-site prices, extra charges recorded separately (§8) |
 | Library owner FK | → `users` | → `owner_profiles`, unique | Only owners own libraries; V1 one library |
 | Seat status | `active / blocked / inactive` | `active / inactive` + `seat_blocks` | Blocking is date-based |
 | Booking statuses | `…, refund_pending, refunded` | `pending_payment, payment_submitted, confirmed, rejected, expired, cancelled` | QR verification flow; refunds are V2 |
 | Commission | `commission_percent numeric(5,2)` | `commission_bp int` | Integer arithmetic end to end |
 | Booking lock | `lock_expires_at` | `hold_expires_at` | Naming consistency |
-| Payments | Razorpay ids required | `method`, `payer_reference` (UTR), verification fields; no gateway columns | No gateway in V1 |
+| Payments | Razorpay ids required | `method`, `payer_reference` (UTR), claimed / received amounts, verification fields; no gateway columns | No gateway in V1 (§8) |
 | Payouts | One direction | `direction`, `entry_type`, `reverses_id`, `idempotency_key`; append-only | Owner pays commission in the QR model |
 | Settings | `value text` | `value jsonb`, `updated_by` | Typed values, audit |
 | Audit stamps | `created_at` on most tables, `updated_at` on some | `created_by`, `updated_by`, `created_at`, `updated_at` on all 17 tables | Traceability; DB-maintained `updated_at` |
@@ -163,11 +169,19 @@ enforced). Overlap checks use `daterange(...)` inside the EXCLUDE constraints, w
 | B1 monthly period | `bookings` | App computes. DB enforces only the daily formula. |
 | B2 quantity limits | `bookings.quantity` | App validation only |
 | B4 one open hold | `bookings_one_open_hold_per_student` | Enforced |
-| B10/B11 pricing model | `library_prices` | seat type × booking type × payment mode |
+| B10/B11/G5 pricing model | `library_prices` | seat type × plan; standard price + fixed on-site extra (§8) |
 | B12 per-owner commission | `owner_profiles.commission_bp_override` | Nullable column |
 | B24 opening hours | `libraries.opening_time/closing_time/closed_weekdays` | Single pair + closed weekdays |
 | C10 images / QR / payment proof | `photos`, `payment_qr_path`, `proof_path` | Storage paths, nullable |
 | C11 FCM push | `device_tokens`, notification push columns | Present; `push_status` can be `skipped` |
+
+## 6a. Session time zone (migration `20261206000000_database_timezone_utc`)
+
+Every database session must run with `TimeZone = UTC`. The Prisma pg driver adapter exchanges `timestamptz` values
+as offset-less UTC text; under any other session time zone PostgreSQL shifts every application-written instant (seen
+locally with `Asia/Calcutta`: holds expired on creation). The migration sets the database default; the API checks the
+session at startup (`assertUtcSession`). `date` and `time` columns hold local calendar dates / wall-clock times and
+are unaffected.
 
 ## 7. Changing the schema from now on
 
@@ -177,3 +191,49 @@ enforced). Overlap checks use `daterange(...)` inside the EXCLUDE constraints, w
 3. Drift check, which must print "No difference detected":
    `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`
 4. Production: `npx prisma migrate deploy` using `DIRECT_URL`. Never `db push`.
+
+## 8. Payment & pricing model (migration `20261205000000_payment_pricing_v1`, 2026-12-05)
+
+Settles gaps G1–G5 between the original schema and the UPDATED V1 payment requirements. Each decision follows
+the master prompt or the Phase 0 default. Items marked **[PCC]** still need client confirmation, but the schema
+already supports the alternative answer, so a different answer changes application code only.
+
+### 8.1 Decisions
+
+| Gap | Decision | Where |
+|---|---|---|
+| **G5** pricing rule | The vendor sets a **standard price** per seat type × plan (daily/monthly), which is also the online (vendor QR) price, plus an optional **fixed on-site extra charge** (default 0). On-site unit price = standard + extra. No on-site discount. **[PCC]** whether the extra is per day/month (current default, matches the prompt example ₹100 → ₹120 per day) or once per booking; the booking stores the computed total, so either rule fits. | `library_prices.price_paise`, `on_site_extra_paise`; unique `(library_id, seat_type, booking_type)` |
+| **G1** price breakdown | Each booking freezes the standard unit price and the **total** extra charge separately: `amount = unit_price × quantity + extra_charge`. Online bookings always have extra = 0. Historical prices (G6) are preserved by this frozen snapshot plus audit logs of price changes; `library_prices` holds current prices only. | `bookings.unit_price_paise`, `extra_charge_paise`, `amount_paise` |
+| **G2** amounts | `payments.amount_paise` = final payable (always equal to the booking amount, enforced by trigger). `claimed_amount_paise` = what the student says they paid (required on online claims). `received_amount_paise` = what the vendor/admin confirms was received (required for `verified`). A claim or UTR never proves payment. Recorded amounts are immutable; a new attempt is a new row. **[PCC]** what happens when received ≠ payable: V1 default is that the service confirms a booking only when received = payable; anything else goes to reject or admin correction. | `payments` |
+| **G3** statuses | `pending → awaiting_verification → verified \| rejected`; on-site `pending → verified`; `pending → expired` when the hold lapses; `pending \| awaiting_verification → cancelled` when the booking is released or cancelled. Renamed in place from `created / submitted / paid / failed`. `rejection_reason` holds the reason for both `rejected` and `cancelled`. | `payment_status` enum |
+| **G4** exceptions | Money received after the hold expired and the seat was taken is never auto-allocated. The booking keeps its status (e.g. `expired`, which does not hold the seat) and is **flagged**: `resolution_required_at` + `resolution_reason`. An admin closes the case (`resolved_at/by` + `resolution_note`) by confirming the booking (only if the seat is free, which the overlap constraint enforces) or cancelling it (refund offline). Replaces `payments.late_conflict`. | `bookings.resolution_*`; partial index `bookings_resolution_open_idx` |
+
+### 8.2 Payment state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending : booking hold created
+  pending --> awaiting_verification : student submits claim (UTR + amount) — online_qr
+  pending --> verified : vendor records on-site receipt (received amount)
+  awaiting_verification --> verified : vendor/admin confirms receipt (received amount)
+  awaiting_verification --> rejected : vendor/admin rejects (reason)
+  pending --> expired : hold window passed
+  pending --> cancelled : hold released / booking cancelled
+  awaiting_verification --> cancelled : booking cancelled by admin
+  verified --> [*]
+  rejected --> [*]
+  expired --> [*]
+  cancelled --> [*]
+```
+
+Booking status stays separate. `verified` only ever comes from an authorised vendor (own library) or admin.
+
+### 8.3 Data migration (databases that already had rows)
+
+- Payment statuses were renamed in place, so existing rows keep their meaning.
+- `verified` rows got `received_amount = amount`; online `awaiting_verification`/`verified` rows got `claimed_amount = amount`.
+- Bookings got `extra_charge = 0`. Their `unit_price` already held the full price, so the formula still holds.
+- Bookings with a `late_conflict` payment were flagged for resolution before the column was dropped.
+- Price pairs were merged: online row = standard price, on-site row → extra = on-site − online, or 0 if on-site was cheaper (the migration raises a WARNING with the count). Rows priced on-site only kept their price as the standard price.
+
+Verified against seeded old-shape data before release (scratch database, all cases above).

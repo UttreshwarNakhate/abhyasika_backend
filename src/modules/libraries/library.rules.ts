@@ -1,4 +1,4 @@
-import type { BookingType, PaymentMode } from '../../generated/prisma/client.js';
+import type { BookingType } from '../../generated/prisma/client.js';
 
 export interface LibraryReadinessFacts {
   acceptsOnlineQr: boolean;
@@ -7,14 +7,14 @@ export interface LibraryReadinessFacts {
   paymentQrPath: string | null;
   /** Distinct seat types of active seats. */
   activeSeatTypes: readonly string[];
-  prices: readonly { seatType: string; bookingType: BookingType; paymentMode: PaymentMode }[];
+  /** One row per seat type × plan; it prices both payment channels (on-site adds the extra charge). */
+  prices: readonly { seatType: string; bookingType: BookingType }[];
 }
 
 export interface ReadinessProblem {
   code: 'NO_ACTIVE_SEATS' | 'NO_PAYMENT_MODE' | 'NO_ONLINE_PAYEE' | 'MISSING_PRICE';
   message: string;
   seatType?: string;
-  paymentMode?: PaymentMode;
 }
 
 /**
@@ -28,10 +28,7 @@ export function findReadinessProblems(f: LibraryReadinessFacts): ReadinessProble
     problems.push({ code: 'NO_ACTIVE_SEATS', message: 'The library has no active seats' });
   }
 
-  const modes: PaymentMode[] = [];
-  if (f.acceptsOnlineQr) modes.push('online_qr');
-  if (f.acceptsOnSite) modes.push('on_site');
-  if (modes.length === 0) {
+  if (!f.acceptsOnlineQr && !f.acceptsOnSite) {
     problems.push({ code: 'NO_PAYMENT_MODE', message: 'At least one payment mode must be accepted' });
   }
 
@@ -39,17 +36,11 @@ export function findReadinessProblems(f: LibraryReadinessFacts): ReadinessProble
     problems.push({ code: 'NO_ONLINE_PAYEE', message: 'Online QR payments need a UPI ID or a QR image' });
   }
 
-  // Every active seat type must be bookable (daily or monthly) in every accepted payment mode.
+  // Every active seat type must be bookable on at least one plan (daily or monthly). A price row
+  // covers both channels, so there is nothing extra to check per payment mode.
   for (const seatType of f.activeSeatTypes) {
-    for (const paymentMode of modes) {
-      if (!f.prices.some((p) => p.seatType === seatType && p.paymentMode === paymentMode)) {
-        problems.push({
-          code: 'MISSING_PRICE',
-          message: `No ${paymentMode} price for seat type '${seatType}'`,
-          seatType,
-          paymentMode,
-        });
-      }
+    if (!f.prices.some((p) => p.seatType === seatType)) {
+      problems.push({ code: 'MISSING_PRICE', message: `No price for seat type '${seatType}'`, seatType });
     }
   }
 

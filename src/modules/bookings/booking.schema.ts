@@ -13,6 +13,8 @@ export const listBookingsQuery = paginationQuery.extend({
   libraryId: z.uuid().optional(),
   studentId: z.uuid().optional(),
   bookingRef: z.string().trim().toUpperCase().min(6).max(16).optional(),
+  /** true = open exception cases (e.g. money received after the seat was re-assigned). */
+  needsResolution: z.stringbool().optional(),
   /** Bookings whose period overlaps [from, to] (inclusive, YYYY-MM-DD). */
   from: dateOnlySchema.optional(),
   to: dateOnlySchema.optional(),

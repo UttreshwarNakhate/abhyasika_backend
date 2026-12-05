@@ -1,4 +1,5 @@
-// Abhyasika database schema (V1). Applied: migrations 20261124105531_init + 20261125000000_manual_constraints.
+// Abhyasika database schema (V1). Applied: migrations 20261124105531_init + 20261125000000_manual_constraints
+// + 20261205000000_payment_pricing_v1 (payment & pricing model, gaps G1–G5).
 //
 // Source of table names: /table.md (13 tables) + 4 tables added in Phase 0 review
 // (auth_sessions, seat_blocks, library_prices, audit_logs). Mapping: docs/database-schema.md.
@@ -18,8 +19,8 @@
 //         The trigger also rejects changes to created_by / created_at.
 //   - Every relation states onDelete explicitly. Users, libraries, seats, bookings, payments
 //     and payouts are never hard-deleted once referenced (Restrict).
-//   - Things Prisma cannot model (CHECK, EXCLUDE, triggers) live in
-//     prisma/migrations/20261125000000_manual_constraints/migration.sql and are appended to the migration by hand.
+//   - Things Prisma cannot model (CHECK, EXCLUDE, triggers) are hand-written SQL inside the migrations
+//     (20261125000000_manual_constraints, 20261205000000_payment_pricing_v1).
 //     Expression indexes and generated columns are deliberately avoided: Prisma would drop them.
 //
 // [PCC] = depends on a business rule pending client confirmation (see Phase 0 review, §1.4).
@@ -95,11 +96,18 @@ enum BookingStatus {
   @@map("booking_status")
 }
 
+/// Payment state machine (independent of booking status). See docs/database-schema.md §8.
+///   pending ──student claim (online)──► awaiting_verification ──vendor/admin──► verified | rejected
+///   pending ──vendor records on-site receipt──► verified
+///   pending ──hold expired──► expired          pending | awaiting_verification ──booking cancelled──► cancelled
+/// `verified` always means an authorised vendor/admin confirmed receipt, never a student claim.
 enum PaymentStatus {
-  created
-  submitted
-  paid
-  failed
+  pending
+  awaiting_verification
+  verified
+  rejected
+  expired
+  cancelled
 
   @@map("payment_status")
 }
@@ -194,6 +202,7 @@ model User {
   bookingsConfirmed     Booking[]      @relation("BookingConfirmer")
   bookingsCancelled     Booking[]      @relation("BookingCanceller")
   paymentsVerified      Payment[]      @relation("PaymentVerifier")
+  bookingsResolved      Booking[]      @relation("BookingResolver")
 
   @@map("users")
 }
@@ -375,23 +384,29 @@ model Library {
 
 /// Price matrix: seat type × booking type × payment mode (on-site may cost more, §7.7). [PCC] B10, B11.
 /// Changes affect new holds only; bookings keep their own snapshot.
+/// Vendor-controlled price per seat type and plan. One row covers both payment channels:
+///   online (vendor QR) unit price = price_paise
+///   on-site unit price            = price_paise + on_site_extra_paise
+/// The extra charge is recorded separately on every on-site booking (bookings.extra_charge_paise).
+/// Changing a row affects new bookings only: bookings keep a frozen price snapshot.
 model LibraryPrice {
-  id          String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  libraryId   String      @map("library_id") @db.Uuid
-  seatType    String      @map("seat_type") @db.VarChar(30)
-  bookingType BookingType @map("booking_type")
-  paymentMode PaymentMode @map("payment_mode")
-  /// Per day (daily) or per month (monthly).
-  pricePaise  BigInt      @map("price_paise")
+  id               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  libraryId        String      @map("library_id") @db.Uuid
+  seatType         String      @map("seat_type") @db.VarChar(30)
+  bookingType      BookingType @map("booking_type")
+  /// Standard price per day (daily) or per month (monthly). Also the online-payment price.
+  pricePaise       BigInt      @map("price_paise")
+  /// Fixed extra charge per day/month for pay-at-library bookings. 0 = same price. [PCC] G5.
+  onSiteExtraPaise BigInt      @default(0) @map("on_site_extra_paise")
   // Audit stamps
-  createdBy   String?     @map("created_by") @db.Uuid
-  updatedBy   String?     @map("updated_by") @db.Uuid
-  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime    @default(now()) @map("updated_at") @db.Timestamptz(6)
+  createdBy        String?     @map("created_by") @db.Uuid
+  updatedBy        String?     @map("updated_by") @db.Uuid
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime    @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   library Library @relation(fields: [libraryId], references: [id], onDelete: Cascade)
 
-  @@unique([libraryId, seatType, bookingType, paymentMode])
+  @@unique([libraryId, seatType, bookingType])
   @@map("library_prices")
 }
 
@@ -452,42 +467,56 @@ model SeatBlock {
 ///   - bookings_one_open_hold_per_student: EXCLUDE (student_id =) WHERE pending_payment [PCC] B4
 ///   - CHECKs on dates/amounts, trigger freezing the financial snapshot after insert
 model Booking {
-  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// Short human reference, also used as the UPI payment note.
-  bookingRef       String        @unique @map("booking_ref") @db.VarChar(16)
-  studentId        String        @map("student_id") @db.Uuid
-  libraryId        String        @map("library_id") @db.Uuid
-  seatId           String        @map("seat_id") @db.Uuid
-  bookingType      BookingType   @map("booking_type")
-  paymentMode      PaymentMode   @map("payment_mode")
+  bookingRef           String        @unique @map("booking_ref") @db.VarChar(16)
+  studentId            String        @map("student_id") @db.Uuid
+  libraryId            String        @map("library_id") @db.Uuid
+  seatId               String        @map("seat_id") @db.Uuid
+  bookingType          BookingType   @map("booking_type")
+  paymentMode          PaymentMode   @map("payment_mode")
   /// Days (daily) or months (monthly). [PCC] B2.
-  quantity         Int           @db.SmallInt
-  startDate        DateTime      @map("start_date") @db.Date
+  quantity             Int           @db.SmallInt
+  startDate            DateTime      @map("start_date") @db.Date
   /// Inclusive. Range used for overlap checks: daterange(start_date, end_date, '[]').
-  endDate          DateTime      @map("end_date") @db.Date
+  endDate              DateTime      @map("end_date") @db.Date
   /// Snapshot of the seat type the price was taken from.
-  seatType         String        @map("seat_type") @db.VarChar(30)
+  seatType             String        @map("seat_type") @db.VarChar(30)
   // Financial snapshot (frozen) ──────────────
-  unitPricePaise   BigInt        @map("unit_price_paise")
-  amountPaise      BigInt        @map("amount_paise")
-  commissionBp     Int           @map("commission_bp")
-  commissionPaise  BigInt        @map("commission_paise")
-  ownerAmountPaise BigInt        @map("owner_amount_paise")
+  /// Standard (online) price per day/month at booking time.
+  unitPricePaise       BigInt        @map("unit_price_paise")
+  /// Total on-site extra charge for the booking; always 0 for online_qr. No DB default: the
+  /// booking engine must set it explicitly.
+  extraChargePaise     BigInt        @map("extra_charge_paise")
+  /// Final payable = unit_price_paise × quantity + extra_charge_paise.
+  amountPaise          BigInt        @map("amount_paise")
+  commissionBp         Int           @map("commission_bp")
+  commissionPaise      BigInt        @map("commission_paise")
+  ownerAmountPaise     BigInt        @map("owner_amount_paise")
   // State ────────────────────────────────────
-  status           BookingStatus @default(pending_payment)
-  holdExpiresAt    DateTime?     @map("hold_expires_at") @db.Timestamptz(6)
+  status               BookingStatus @default(pending_payment)
+  holdExpiresAt        DateTime?     @map("hold_expires_at") @db.Timestamptz(6)
   /// Client Idempotency-Key header; unique per student.
-  idempotencyKey   String        @map("idempotency_key") @db.VarChar(64)
-  confirmedAt      DateTime?     @map("confirmed_at") @db.Timestamptz(6)
-  confirmedById    String?       @map("confirmed_by") @db.Uuid
-  cancelledAt      DateTime?     @map("cancelled_at") @db.Timestamptz(6)
-  cancelledById    String?       @map("cancelled_by") @db.Uuid
-  cancelReason     String?       @map("cancel_reason") @db.VarChar(500)
+  idempotencyKey       String        @map("idempotency_key") @db.VarChar(64)
+  confirmedAt          DateTime?     @map("confirmed_at") @db.Timestamptz(6)
+  confirmedById        String?       @map("confirmed_by") @db.Uuid
+  cancelledAt          DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  cancelledById        String?       @map("cancelled_by") @db.Uuid
+  cancelReason         String?       @map("cancel_reason") @db.VarChar(500)
+  // Exception handling (G4) ──────────────────
+  /// Set when the booking needs a human decision, e.g. money was received after the hold
+  /// expired and the seat was taken. The seat is never allocated automatically in that case.
+  resolutionRequiredAt DateTime?     @map("resolution_required_at") @db.Timestamptz(6)
+  resolutionReason     String?       @map("resolution_reason") @db.VarChar(500)
+  /// Admin who closed the case (outcome is the booking status: confirmed or cancelled).
+  resolvedAt           DateTime?     @map("resolved_at") @db.Timestamptz(6)
+  resolvedById         String?       @map("resolved_by") @db.Uuid
+  resolutionNote       String?       @map("resolution_note") @db.VarChar(500)
   // Audit stamps
-  createdBy        String?       @map("created_by") @db.Uuid
-  updatedBy        String?       @map("updated_by") @db.Uuid
-  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+  createdBy            String?       @map("created_by") @db.Uuid
+  updatedBy            String?       @map("updated_by") @db.Uuid
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   student       User           @relation("BookingStudent", fields: [studentId], references: [id], onDelete: Restrict)
   library       Library        @relation(fields: [libraryId], references: [id], onDelete: Restrict)
@@ -495,6 +524,7 @@ model Booking {
   seat          Seat           @relation(fields: [seatId, libraryId], references: [id, libraryId], onDelete: Restrict, onUpdate: Restrict)
   confirmedBy   User?          @relation("BookingConfirmer", fields: [confirmedById], references: [id], onDelete: Restrict)
   cancelledBy   User?          @relation("BookingCanceller", fields: [cancelledById], references: [id], onDelete: Restrict)
+  resolvedBy    User?          @relation("BookingResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
   payments      Payment[]
   notifications Notification[]
 
@@ -506,6 +536,8 @@ model Booking {
   @@index([seatId])
   /// Hold sweeper.
   @@index([holdExpiresAt], where: raw("status = 'pending_payment'"), map: "bookings_holds_due_idx")
+  /// Admin exceptions queue (open cases only).
+  @@index([resolutionRequiredAt], where: raw("resolution_required_at IS NOT NULL AND resolved_at IS NULL"), map: "bookings_resolution_open_idx")
   @@map("bookings")
 }
 
@@ -515,28 +547,31 @@ model Booking {
 /// one open (created/submitted) payment per booking — EXCLUDE constraints, so they are
 /// business rules rather than Prisma lookup keys.
 model Payment {
-  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  bookingId       String        @map("booking_id") @db.Uuid
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId           String        @map("booking_id") @db.Uuid
   /// Denormalised for UTR uniqueness and owner queries; consistency enforced by composite FK.
-  libraryId       String        @map("library_id") @db.Uuid
-  method          PaymentMode
-  amountPaise     BigInt        @map("amount_paise")
-  status          PaymentStatus @default(created)
+  libraryId           String        @map("library_id") @db.Uuid
+  method              PaymentMode
+  /// Final payable amount; always equals the booking's amount_paise (trigger-enforced).
+  amountPaise         BigInt        @map("amount_paise")
+  /// Amount the student says they paid (online claim). A claim never proves payment.
+  claimedAmountPaise  BigInt?       @map("claimed_amount_paise")
+  /// Amount the vendor/admin confirms was actually received. Required for `verified`.
+  receivedAmountPaise BigInt?       @map("received_amount_paise")
+  status              PaymentStatus @default(pending)
   /// UPI UTR / bank reference, upper-cased by the application.
-  payerReference  String?       @map("payer_reference") @db.VarChar(30)
+  payerReference      String?       @map("payer_reference") @db.VarChar(30)
   /// Optional screenshot path [PCC] C10.
-  proofPath       String?       @map("proof_path") @db.VarChar(500)
-  submittedAt     DateTime?     @map("submitted_at") @db.Timestamptz(6)
-  verifiedById    String?       @map("verified_by") @db.Uuid
-  verifiedAt      DateTime?     @map("verified_at") @db.Timestamptz(6)
-  rejectionReason String?       @map("rejection_reason") @db.VarChar(500)
-  /// Paid after the hold expired and the seat was taken: owner must refund offline.
-  lateConflict    Boolean       @default(false) @map("late_conflict")
+  proofPath           String?       @map("proof_path") @db.VarChar(500)
+  submittedAt         DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  verifiedById        String?       @map("verified_by") @db.Uuid
+  verifiedAt          DateTime?     @map("verified_at") @db.Timestamptz(6)
+  rejectionReason     String?       @map("rejection_reason") @db.VarChar(500)
   // Audit stamps
-  createdBy       String?       @map("created_by") @db.Uuid
-  updatedBy       String?       @map("updated_by") @db.Uuid
-  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt       DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+  createdBy           String?       @map("created_by") @db.Uuid
+  updatedBy           String?       @map("updated_by") @db.Uuid
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   booking    Booking @relation(fields: [bookingId, libraryId], references: [id, libraryId], onDelete: Restrict, onUpdate: Restrict)
   library    Library @relation(fields: [libraryId], references: [id], onDelete: Restrict)

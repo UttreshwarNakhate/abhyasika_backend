@@ -1,6 +1,6 @@
 # Abhyasika Backend — Development Context (handover file)
 
-Last reviewed: **2026-12-05** · Scope: Backend V1 only · Read this first when resuming work.
+Last updated: **2026-12-05** (Phase 4 seats, availability and public catalogue complete) · Scope: Backend V1 only · Read this first when resuming work.
 
 This file captures *where development stands*: what is built, how it was built, what differs from the
 latest requirements (the "UPDATED V1" master prompt), and what comes next. Detailed design lives in the
@@ -42,7 +42,7 @@ Not a git repository yet. No CI, Dockerfile, or `render.yaml` yet. `prisma_migra
 | 2026-11-24 | **Foundation**: Prisma setup, extensions migration (`btree_gist`), init migration, hand-written constraints migration, logger, health, request id, validation, error translation, rate limit, Swagger, test DB harness |
 | 2026-11-25 | **Schema finalised** (17 tables, no drift) + **Admin surface** for all domains (owners, libraries, bookings, payments, finance/settlements, settings, users, dashboard, audit) with integration tests |
 | 2026-12-01 | **Auth / JWT (Phase 2)**: OTP request/verify, access + rotating refresh tokens, reuse detection, logout / logout-all, `authenticate` + `requireRole`, `/me`, device tokens, admin provisioning CLI, auth cleanup job. `dist/` built at 11:56. |
-| 2026-12-05 | This review. All checks green (see §7). |
+| 2026-12-05 | Repository review + this file. **Payment & pricing migration** `20261205000000_payment_pricing_v1` settles gaps G1–G5 (see §6). **Phase 3 vendor surface** (`/api/v1/owner`): owner registration/profile, library CRUD + submit + pause, pricing + preview, business QR settings (see §5.5). **Phase 4**: seat grid + blocks (owner), availability query, public catalogue `/api/v1/libraries`, `shared/dates.ts`; **time-zone bug fixed** (migration `20261206000000_database_timezone_utc`, see §5.2). All checks green (see §7). |
 
 ---
 
@@ -56,9 +56,9 @@ Roadmap numbering from Phase 0 review §9 (master prompt §8 phase in brackets).
 | 1 [3] | Express + TS + Prisma foundation, migrations, test harness | ✅ Done (CI not set up) |
 | 2 [4] | OTP, JWT access/refresh, sessions, RBAC, `/me`, admin CLI | ✅ **Done — JWT work is complete** |
 | — | Admin surface (built early, ahead of roadmap) | ✅ Done for existing data; read/approve/cancel/settle |
-| 3 [5, 7, 8] | **Vendor surface**: owner registration, library CRUD, pricing, payment settings / business QR, submit for approval | ⏭️ **NEXT** (`routes/vendor.ts` is marked "next" in [src/routes/index.ts](src/routes/index.ts)) |
-| 4 [6] | Seats: grid, blocks, availability; public search | ❌ Not started |
-| 5 [9] | Booking engine: holds, period calc, idempotency, lazy expiry, sweeper, 20–50 concurrency tests | ❌ Not started (only DB constraints + a smoke test exist) |
+| 3 [5, 7, 8] | **Vendor surface**: owner registration, library CRUD, pricing, payment settings / business QR, submit for approval | ✅ **Done 2026-12-05** |
+| 4 [6] | Seats: grid, blocks, availability; public search | ✅ **Done 2026-12-05** (§5.6, §5.7). Owner onboarding works end to end through the API |
+| 5 [9] | Booking engine: holds, period calc, idempotency, lazy expiry, sweeper, 20–50 concurrency tests | ⏭️ **NEXT** (see §9). Period calc (`bookingPeriod`), pricing (`quotePrice`), commission split and the availability query already exist |
 | 6 [10–11] | Student payment claim (UTR), vendor verify/reject, on-site collection, late-conflict path | ❌ Not started (admin read-only exists) |
 | 7 [12] | Commission snapshot, ledger, settlements | 🟡 Admin ledger/settlements/reversals done; commission calc at hold time pending Phase 5 |
 | 8 [13–14] | Owner dashboard, notifications list/read, FCM push worker | 🟡 Admin dashboard + notification *rows* done; owner side + push worker missing |
@@ -74,20 +74,37 @@ Roadmap numbering from Phase 0 review §9 (master prompt §8 phase in brackets).
 Modular monolith, feature modules in `src/modules/<domain>/`, layered per module:
 `x.<surface>.routes.ts → x.<surface>.controller.ts → x.service.ts → x.repository.ts` + `x.schema.ts` (Zod).
 Routes/controllers are per **surface** (admin / vendor / student); services + repositories are shared.
-One router per client surface in `src/routes/` (`auth.ts`, `admin.ts`; `vendor.ts`, `student.ts`, `public.ts` to come).
+One router per client surface in `src/routes/` (`auth.ts`, `admin.ts`, `vendor.ts`, `public.ts`; `student.ts` comes with Phase 5).
 Routes use `DocumentedRouter`, so Express routing and Swagger come from the same Zod schemas.
 
-Note: this differs slightly from the Phase 0 folder plan (`src/routes.ts`, `integrations/`, `shared/money.ts`,
-`shared/dates.ts`). `routes/` per surface replaced `routes.ts`; `integrations/`, `money.ts`, `dates.ts` do not exist yet.
+Note: this differs slightly from the Phase 0 folder plan. `routes/` per surface replaced `routes.ts`;
+`shared/money.ts` (Phase 3) and `shared/dates.ts` (Phase 4) exist; `integrations/` does not exist yet.
+Larger modules split their services by sub-domain, e.g. `libraries/`: `library.service.ts` (admin status changes),
+`library.owner.service.ts`, `pricing.service.ts` + `pricing.rules.ts`, `payment-settings.service.ts`.
+Phase 4 modules: `seats/` (owner seats + blocks, availability SQL) and `catalog/` (public read model; depends on
+`libraries` and `seats`, never the other way round).
 
 ### 5.2 Database (applied, verified no drift 2026-11-25)
 
-Migrations: `20261124000000_enable_extensions`, `20261124105531_init`, `20261125000000_manual_constraints`.
+Migrations: `20261124000000_enable_extensions`, `20261124105531_init`, `20261125000000_manual_constraints`,
+`20261205000000_payment_pricing_v1` (hand-written; settles G1–G5, migrates existing data),
+`20261206000000_database_timezone_utc` (sets the database default `timezone` to UTC).
+
+**Time zone (fixed 2026-12-05):** the Prisma pg adapter writes and reads `timestamptz` as offset-less UTC text. A
+session whose TimeZone is not UTC (local PostgreSQL defaulted to `Asia/Calcutta`) shifted every application-written
+instant by −5:30, so holds looked expired immediately and `now()` comparisons were wrong. The migration sets the
+database default to UTC; `assertUtcSession()` ([src/db/prisma.ts](src/db/prisma.ts)) runs at startup and stops the
+server if a session is not UTC; `tests/integration/database-timezone.test.ts` guards it. Dates (`date`) and opening
+times (`time`) are unaffected. Rows written into `abhyasika_db` before the fix carry shifted timestamps (dev data only).
 17 tables: the 13 from `table.md` (names unchanged) + `auth_sessions`, `library_prices`, `seat_blocks`, `audit_logs`.
 Hand-written SQL: booking overlap `EXCLUDE USING gist`, seat-block overlap, one open hold per student,
 UTR once per library, one paid/open payment per booking, settlement reference uniqueness, money CHECKs,
 immutability triggers on booking snapshot, append-only `payouts`/`audit_logs`, audit-stamp triggers on all tables.
 Money = `BigInt` paise; commission = integer basis points.
+Payment & pricing model (2026-12-05): `library_prices` = standard price + on-site extra per seat type × plan;
+bookings freeze `unit_price_paise` + `extra_charge_paise`; payments carry `claimed_amount_paise` / `received_amount_paise`;
+payment states `pending / awaiting_verification / verified / rejected / expired / cancelled`; bookings carry a
+`resolution_*` exception marker. Full decisions: [docs/database-schema.md §8](docs/database-schema.md).
 
 ### 5.3 Auth / JWT (Phase 2 — complete)
 
@@ -107,41 +124,97 @@ Money = `BigInt` paise; commission = integer basis points.
 
 | Area | Endpoints |
 |---|---|
-| Dashboard | `GET /dashboard` |
+| Dashboard | `GET /dashboard` (`attention.bookingsNeedingResolution` replaces `lateConflicts`) |
 | Users | `GET /users`, `GET /users/:userId`, `POST /users/:userId/deactivate` (revokes sessions), `/activate` |
 | Owners | `GET /owners`, `GET /owners/:ownerId`, `POST /owners/:ownerId/{approve,reject,suspend,reinstate}` |
 | Libraries | `GET /libraries`, `GET /libraries/:libraryId`, `POST /libraries/:libraryId/{approve,reject,suspend,reinstate}` (approve checks readiness via `library.rules.ts`) |
-| Bookings | `GET /bookings`, `GET /bookings/:bookingId`, `POST /bookings/:bookingId/cancel` |
-| Payments | `GET /payments` (incl. `overdue` SLA filter), `GET /payments/:paymentId` |
+| Bookings | `GET /bookings` (incl. `needsResolution=true` exceptions queue), `GET /bookings/:bookingId`, `POST /bookings/:bookingId/cancel` (cancels open payments) |
+| Payments | `GET /payments` (incl. `overdue` SLA filter, new statuses), `GET /payments/:paymentId` (claimed / received amounts) |
 | Finance | `GET /finance/owners`, `GET /finance/owners/:ownerId`, `POST /finance/settlements` (Idempotency-Key), `POST /finance/settlements/:payoutId/reverse` |
 | Settings | `GET /settings`, `PATCH /settings` (`commissionBp` default **null** = not configured, hold windows, SLA, max advance days) |
 | Audit | `GET /audit-logs` |
 
 All state changes: guarded transitions, audit log in the same transaction, notification row for the affected user.
 
+### 5.5 Owner (vendor) surface (`/api/v1/owner`) — Phase 3
+
+[src/routes/vendor.ts](src/routes/vendor.ts): `authenticate` for everything; `requireRole('owner')` for everything except registration.
+
+| Area | Endpoints |
+|---|---|
+| Account | `POST /register` (any logged-in user → `owner` role + `pending` profile; rejected owners may re-apply), `GET /profile`, `PATCH /profile` |
+| Library | `GET /libraries`, `POST /libraries` (draft; 409 `LIBRARY_ALREADY_EXISTS`), `GET /libraries/:libraryId` (+ `seatSummary`, `readinessProblems`), `PATCH /libraries/:libraryId`, `POST …/submit`, `POST …/pause`, `POST …/resume` |
+| Pricing | `GET …/prices`, `PUT …/prices` (full matrix replace), `GET …/prices/preview?seatType&bookingType&paymentMode&quantity` |
+| Business QR | `GET …/payment-settings`, `PUT …/payment-settings`, `POST …/payment-settings/deactivate-qr` |
+
+Rules applied (Phase 0 defaults, all [PCC] unless noted):
+
+| Rule | Behaviour |
+|---|---|
+| Ownership | Every owner write starts with `lockForOwnerWrite` ([library.owner.service.ts](src/modules/libraries/library.owner.service.ts)): `SELECT … FOR UPDATE` filtered by `owner_id`. Someone else's library answers **404** on every route (tested for all 11 library routes). |
+| Draft before approval (B22) | Pending/rejected owners may create and edit a draft; **submit** needs an approved owner + zero readiness problems. |
+| Re-approval | On an approved library, changing `name`, `address`, `city`, `area` or `pincode` moves it back to `pending` (audit reason names the fields). Other edits apply immediately. |
+| Suspension | Suspended owner → 403 `OWNER_SUSPENDED` on writes; suspended library → 409 `LIBRARY_SUSPENDED` on writes. Reads still work. |
+| Pricing | Full matrix replace; prices > 0 and ≤ ₹1,00,000 per unit; extra ≥ 0; unique seat type × plan; a **live** library must keep a price for every active seat type (422). Before/after matrix audited (this is the price history). No-op updates write nothing. |
+| Preview | `quotePrice` in [pricing.rules.ts](src/modules/libraries/pricing.rules.ts) is the single calculation the booking engine must reuse. Quantity limits B2: daily 1–30, monthly 1–6. Commission is not shown to owners. |
+| Business QR | UPI ID normalised to lower case; QR image must be a storage path inside `libraries/<ownLibraryId>/` (no URLs, no traversal). Online needs a UPI ID or QR; at least one mode stays on. Every change is audited and **notifies the owner** (protects against payment-redirect via a hijacked account). Deactivate clears UPI/QR and requires on-site enabled. |
+| Mass assignment | All vendor bodies are `.strict()`: unknown fields (`status`, `ownerId`, …) → 400. |
+
+### 5.6 Seats and seat blocks (owner, `/api/v1/owner/libraries/:libraryId/seats`) — Phase 4
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /seats` | Grid in row/column order, each seat with its current and upcoming blocks, plus a summary |
+| `POST /seats/grid` | `{ rows, cols, seatType?, startRow?, labelPrefix? }` → labels A1…, B1… (AA after Z); `startRow` defaults to the row after the last, so grids append. One transaction |
+| `POST /seats` | One seat `{ label, rowNo, colNo, seatType? }` (labels stored upper-case) |
+| `PATCH /seats/:seatId` | Label / position / type; type change refused while the seat has live bookings (409 `SEAT_HAS_BOOKINGS`) |
+| `POST /seats/:seatId/deactivate`, `/activate` | Idempotent; deactivation returns `liveBookings`, which are honoured [PCC B19] |
+| `GET/POST /seats/:seatId/blocks`, `DELETE …/blocks/:blockId` | Inclusive date range, max 366 days, not in the past (422 `DATE_OUT_OF_RANGE`); refused over a live booking (409 `SEAT_HAS_BOOKINGS`, [PCC B18]) or another block (409 `SEAT_ALREADY_BLOCKED`, EXCLUDE constraint as backstop). Delete = soft removal (history kept, `?scope=all`) |
+
+Rules: every write locks the library row (`lockForOwnerWrite`: ownership 404, suspensions), so label/position
+pre-checks (409 `SEAT_LAYOUT_CONFLICT`) cannot race; max 500 seats per library (422 `SEAT_LIMIT_REACHED`); on an
+approved library a seat can only become active with a priced seat type (422 `LIBRARY_INCOMPLETE`); seats are never
+deleted. Writes that depend on bookings (blocks, type change) also lock the seat row `FOR UPDATE`, which conflicts with
+the `FOR KEY SHARE` lock a booking insert takes through its seat FK. "Live booking" = `payment_submitted | confirmed`,
+or `pending_payment` with `hold_expires_at > now()` (lazy expiry). Everything is audited (`seat.*`).
+
+### 5.7 Public catalogue (`/api/v1`, no login) — Phase 4
+
+[src/routes/public.ts](src/routes/public.ts) → [src/modules/catalog/](src/modules/catalog/). Global per-IP rate limit.
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /libraries?city&area&q&page&limit` | Approved library + approved owner + accepting bookings. City/area match the normalised keys; `q` matches name or area. Items carry `activeSeats`, `seatTypes`, `fromPricePaise { daily, monthly }` (lowest standard price among active seat types) |
+| `GET /libraries/:libraryId` | 404 unless approved (and owner approved). Paused libraries are shown with `isAcceptingBookings: false`. Seat types with active seat counts and prices per plan (incl. on-site total) |
+| `GET /libraries/:libraryId/availability?bookingType&startDate&quantity&seatType?` | `startDate` from today to today + `maxAdvanceDays` (Asia/Kolkata; 422 `DATE_OUT_OF_RANGE`); paused → 409 `LIBRARY_NOT_ACCEPTING_BOOKINGS`. Returns `period` (from `bookingPeriod`), accepted `paymentModes`, per seat type the `quotePrice` result for each accepted mode (`null` if the plan has no price), and every active seat with `available` |
+| `GET /meta/cities` | Cities and their areas with searchable library counts |
+
+Selects are allow-lists: UPI ID, payee name, QR path, owner identity and review data never appear (tested).
+Availability is one SQL statement with two `NOT EXISTS` probes over the no-overlap GiST indexes; it is advisory, the
+booking insert stays authoritative.
+
 ---
 
 ## 6. Gaps vs the UPDATED V1 master prompt (payments section §4)
 
-The schema was designed from the Phase 0 review. The updated prompt adds requirements that the current schema
-does **not** fully cover. Resolve these before Phase 5/6 (ideally during Phase 3, since pricing is built there).
+G1–G5 were **settled on 2026-12-05** by migration `20261205000000_payment_pricing_v1`. Decisions, payment state
+machine and data-migration notes: [docs/database-schema.md §8](docs/database-schema.md). The schema supports the
+alternative answer to every remaining [PCC], so a different client answer changes application code only.
 
-| # | Updated prompt requirement | Current state | Suggested action |
-|---|---|---|---|
-| G1 | Payment record keeps **standard price, additional (on-site) charges, final payable** separately (§4.1B, §4.3) | Booking stores one `unit_price_paise` (the on-site price itself when on-site); no breakdown | Add `standard_unit_price_paise` / `extra_charge_paise` (or `standard_amount_paise` + `extra_charges_paise`) to the booking snapshot; update the immutability trigger + CHECKs |
-| G2 | **Claimed paid amount** and **verified received amount** (§4.1B, §4.3) | `payments.amount_paise` only | Add `claimed_amount_paise` (student) and `received_amount_paise` (vendor at verification) to `payments` |
-| G3 | Payment states incl. **EXPIRED** (§4.3) | `created / submitted / paid / failed` | Document mapping (created=PENDING, submitted=AWAITING_VERIFICATION, paid=VERIFIED, failed=REJECTED) and add `expired`, or rename enum values now while no data exists |
-| G4 | Money received after seat released → booking **"requires resolution"** (§4.5) | `payments.late_conflict` flag only | Add a resolution flag/state visible on the booking + admin exceptions list endpoint + admin resolve action |
-| G5 | On-site pricing: explicit price **or** fixed extra charge (§4.2) | Explicit on-site price per plan (B10 default) | Confirm rule; either works with G1 (extra = on-site − online) |
-| G6 | Preserve historical prices (§4.2) | Booking snapshot is frozen; `library_prices` rows are overwritten; changes audited | Probably sufficient; confirm audit-log history is acceptable or add a price-history table |
-| G7 | Vendor QR: register / update / replace / **deactivate**, authorised exposure, secure image (§4.1A, §4.7) | Columns on `libraries` (`upi_vpa`, `upi_payee_name`, `payment_qr_path`, `accepts_online_qr`); no upload | Implement in Phase 3 as payment-settings endpoints; image upload depends on C10 (Supabase Storage) |
-| G8 | Commission on on-site extra charges? (§4.6) | B13 default: commission on full amount | Needs client answer; G1 makes either rule computable |
-| G9 | Walk-in bookings by owner (§4.1B) | V2 (C9) | Confirm V1 = on-site payment only for app bookings |
+| # | Updated prompt requirement | Status |
+|---|---|---|
+| G1 | Standard price, additional (on-site) charges, final payable kept separately | ✅ `bookings.extra_charge_paise`; `amount = unit × qty + extra` (CHECK); frozen |
+| G2 | Claimed paid amount vs verified received amount | ✅ `payments.claimed_amount_paise` / `received_amount_paise`; payment amount must equal booking amount (trigger); recorded amounts immutable. [PCC] behaviour when received ≠ payable (default: confirm only when equal) |
+| G3 | Payment states incl. EXPIRED | ✅ `pending / awaiting_verification / verified / rejected / expired / cancelled` (renamed in place) |
+| G4 | Late money → booking "requires resolution" | ✅ `bookings.resolution_required_at/_reason/resolved_at/_by/resolution_note`; admin queue `GET /admin/bookings?needsResolution=true`; `payments.late_conflict` removed. Admin **resolve** endpoint comes with Phase 6 |
+| G5 | On-site pricing rule | ✅ Standard price + fixed on-site extra charge per seat type × plan (`library_prices.on_site_extra_paise`). [PCC] per-day/month (default) vs once per booking |
+| G6 | Preserve historical prices | ✅ Decided: frozen booking snapshot + audit logs of price changes; no price-history table |
+| G7 | Vendor QR register / update / deactivate | ✅ Phase 3 payment-settings endpoints (audited + owner alert). Image **upload** still depends on C10; the API accepts a storage path today |
+| G8 | Commission on on-site extra charges? | Open [PCC] B13: default commission on full amount; both rules computable from the snapshot |
+| G9 | Walk-in bookings by owner | Open: confirm V1 = on-site payment only for app bookings (C9) |
 
-Changing the schema: follow [docs/database-schema.md §7](docs/database-schema.md) (`db:migrate:create`, add hand SQL,
-drift check). No production data exists yet, so enum renames are still cheap.
-
----
+The hand-written header of `20261125000000_manual_constraints/migration.sql` still says "DRAFT — NOT APPLIED". That
+comment is stale, but applied migrations must not be edited (Prisma checksums them).
 
 ## 7. Verification status (2026-12-05)
 
@@ -149,8 +222,11 @@ drift check). No production data exists yet, so enum renames are still cheap.
 |---|---|
 | `npm run typecheck` | ✅ clean |
 | `npm run lint` | ✅ clean |
-| `npm run test:unit` | ✅ 8 files, 81 tests |
-| `npm run test:int` | ✅ 8 files, 73 tests (fresh `abhyasika_test` DB, all 3 migrations applied). One harmless `pg` deprecation warning ("client.query() while already executing") to clean up before pg 9 |
+| `npm run test:unit` | ✅ 11 files, 107 tests (incl. `pricing.unit.test.ts`, `shared/dates.unit.test.ts`, `seats/seat.unit.test.ts`) |
+| `npm run test:int` | ✅ 16 files, 148 tests (fresh `abhyasika_test` DB, all 5 migrations applied via `prisma migrate deploy`; Phase 4: `vendor/vendor-seats`, `vendor/owner-onboarding-flow` (acceptance), `public/catalog`, `database-timezone`). One harmless `pg` deprecation warning ("client.query() while already executing") to clean up before pg 9 |
+| Drift check (`prisma migrate diff --exit-code`) | ✅ No difference detected |
+| Data migration on pre-existing rows | ✅ Verified on a scratch DB seeded with old-shape data (price pairs, cheaper on-site price, all old payment states, late conflict) |
+| Local dev DB `abhyasika_db` | ⚠️ Not migrated yet (2 migrations pending): run `npm run db:migrate:deploy`, then restart the API |
 
 Windows: run tests from PowerShell / VS Code terminal, not Git Bash (Vitest double-load issue, see README).
 
@@ -160,46 +236,53 @@ Windows: run tests from PowerShell / VS Code terminal, not Git Bash (Vitest doub
 
 Full list and defaults: Phase 0 review §1.4. Most relevant now:
 
-- **Before Phase 3:** C10 image/QR storage (Supabase Storage?), B10/B11 + G5 pricing rule, B22 library setup before owner approval, B25 VPA vs QR image, which library fields need re-approval after edits.
-- **Before Phase 5:** B1 month definition, B2 quantity limits, B3 advance window, B4 one open hold per student.
-- **Before Phase 6:** B7 online hold minutes, B8 verification SLA, B9 on-site hold window, G2–G4.
+- **Applied as defaults in Phase 3 (confirm):** B22 drafts before approval; re-approval fields (name, address, city, area, pincode); G5 extra per day/month; B25 both VPA and QR path accepted. **Still open:** C10 image/QR upload storage (Supabase Storage?) — needed for real QR images and library photos.
+- **Applied as defaults in Phase 4 (confirm):** B1 month = calendar anniversary (15 Jan → 14 Feb; a missing day such as 31 Feb rolls to 1 Mar, so 31 Jan × 1 month = 31 Jan – 28 Feb); B18 blocks may not overlap live bookings; B19 deactivated seats keep their bookings; B21 city/area free text with normalised keys; B3 start window today … today + `maxAdvanceDays` (setting, default 30); max 500 seats per library.
+- **Before Phase 5:** B2 quantity limits (daily 1–30, monthly 1–6 used today), B4 one open hold per student (DB constraint exists), B12 commission rate (setting is null → decide whether holds are refused or snapshot 0).
+- **Before Phase 6:** B7 online hold minutes, B8 verification SLA, B9 on-site hold window, G2 received ≠ payable handling.
 - **Before Phase 7:** B12 commission rate (setting is null today → bookings cannot snapshot a commission), B13/G8, B14–B17.
 - **Now (lead time):** B20 OTP SMS provider + **TRAI DLT registration** (R1) — production login is blocked until done.
 
 ---
 
-## 9. Next step — Phase 3: Vendor (owner) surface
+## 9. Next step — Phase 5: Booking engine (student holds)
 
-Goal: an owner can register, create and configure their library (details, pricing, payment settings / business QR)
-and submit it; admin approval (already built) then makes it live.
+Phase 4 is complete (§5.6, §5.7). The pieces the engine reuses already exist: `bookingPeriod` (dates), `quotePrice`
+(price snapshot), `splitCommission` (money), `findSeatAvailability`, settings (`onlineHoldMinutes`, `onsiteHoldHours`,
+`maxAdvanceDays`, `commissionBp`), and the DB guarantees (`bookings_no_overlap`, `bookings_one_open_hold_per_student`,
+snapshot freeze trigger, amount formula CHECK, `payments_guard_amounts`).
 
-1. **Decide G1/G2/G3/G5 first** and write one migration for the payment/pricing schema gaps (cheap now, no data).
-2. Create `src/routes/vendor.ts`, mount at `/api/v1/owner` in [src/routes/index.ts](src/routes/index.ts):
-   `authenticate` for all; `requireRole('owner')` for everything except registration.
-3. Owner registration (`owners` module): `POST /owner/register` `{ businessName }` → adds `owner` role + `owner_profiles(pending)`,
-   audited; `GET/PATCH /owner/profile`.
-4. Library management (`libraries` module, new `library.vendor.routes/controller`): `POST /owner/libraries` (draft, 409 if one exists),
-   `GET /owner/libraries`, `GET/PATCH /owner/libraries/:libraryId` (maintain `city_key`/`area_key`),
-   `POST …/submit` (requires approved owner + `findReadinessProblems` = [] — reuse `library.rules.ts`), `POST …/pause`, `/resume`.
-5. Pricing: `GET/PUT /owner/libraries/:libraryId/prices` (full matrix, validated, positive paise, audited, affects new bookings only),
-   `GET …/prices/preview?bookingType&quantity&paymentMode&seatType` (server-side breakdown). Put the pure calculation in a
-   `pricing.rules.ts` + add `shared/money.ts` (paise helpers, half-up commission rounding) with unit tests.
-6. Payment settings / business QR: `GET/PUT /owner/libraries/:libraryId/payment-settings` (VPA, payee, QR path, accepted modes),
-   `POST …/payment-settings/deactivate-qr`; audited.
-7. Ownership guard: one service helper that loads the library by `(id, owner_id = actor)` and returns **404** for others (no existence leak).
-8. Tests: owner IDOR (owner A cannot read/edit owner B's library, prices, QR), student/admin cannot use `/owner/*`,
-   one-library-per-owner race, submit readiness errors, price validation (negative/zero/overflow), audit rows written,
-   Swagger lists the vendor routes.
+1. **Student surface** `src/routes/student.ts` (`authenticate` + `requireRole('student')`), module `src/modules/bookings/`
+   (`booking.student.*`, shared `booking.service.ts` grows a hold service).
+2. **`POST /bookings`** (mandatory `Idempotency-Key`): `{ libraryId, seatId, bookingType, startDate, quantity, paymentMode }`.
+   One transaction:
+   - library public + accepting, mode accepted, start date in window, quantity limits;
+   - `SELECT … FROM seats … FOR SHARE` **before** checking blocks (conflicts with the owner's `FOR UPDATE` in
+     `blockSeat`, otherwise a block could commit between the block check and the insert); seat active, type priced;
+   - lazy expiry: `UPDATE bookings SET status='expired'` for stale `pending_payment` rows overlapping this seat/period
+     and the student's own stale hold (with their open payments → `expired`);
+   - snapshot: `quotePrice` + `splitCommission(commissionBp)` [PCC B12 when null]; `hold_expires_at` = now +
+     `onlineHoldMinutes` (online_qr) or `onsiteHoldHours` (on_site); booking ref generator (`^[A-Z0-9-]{6,16}$`);
+   - insert booking + `pending` payment row; map 23P01 `bookings_no_overlap` → 409 `SEAT_UNAVAILABLE`,
+     `bookings_one_open_hold_per_student` → 409 `HOLD_ALREADY_OPEN`; audit + notification to the student.
+   - Idempotency: same key + same payload → return the existing booking (200); different payload → 422 `IDEMPOTENCY_KEY_REUSED`.
+3. **Student reads/cancel**: `GET /bookings` (mine, paginated), `GET /bookings/:id` (404 if not mine) with payment
+   instructions for online QR (UPI ID, payee, exact amount, booking ref as note, `upi://pay?…` link; QR path),
+   `POST /bookings/:id/cancel` while `pending_payment` (payment → `cancelled`).
+4. **Hold sweeper** job (scheduler exists in `src/jobs/`): every minute expire due holds in batches
+   (`bookings_holds_due_idx`), expire their pending payments, notify. Must be safe to run twice concurrently (`FOR UPDATE SKIP LOCKED`).
+5. **Tests**: 20–50 parallel holds on one seat → exactly one wins, the rest 409; parallel requests with one
+   Idempotency-Key → one booking; block-vs-hold race; expired hold is reusable without the sweeper; snapshot equals the
+   availability quote; commission split adds up; student IDOR (404); unaccepted mode / paused library / unpriced type refused.
 
-Acceptance: an owner goes register → create draft → prices → payment settings → submit; admin approves via existing API;
-all vendor routes return 404/403 across owners; typecheck, lint, unit and integration suites green.
-
-After Phase 3: Phase 4 (seats grid, blocks, availability, public search `/libraries`), then Phase 5 booking engine.
+Acceptance: a student can see availability, hold a seat and get exact payment instructions; no double booking under
+concurrency; all suites green. After Phase 5: Phase 6 (UTR claim, owner verify/reject, on-site collection, late money → resolution).
 
 ---
 
 ## 10. Housekeeping notes
 
 - `.env` / `.env.test` contain local secrets; never commit or print them.
-- `dist/` is a build artefact (last built 2026-12-01); rebuild with `npm run build`.
-- Consider `git init` + first commit before Phase 3, then a CI workflow (lint, typecheck, unit, integration on PostgreSQL 17, `migrate deploy` on a fresh DB).
+- `dist/` is a build artefact (last built 2026-12-01, stale); rebuild with `npm run build`.
+- Any new environment (Render, CI, a teammate's machine) must run `prisma migrate deploy` before the API starts: the API refuses to run on a non-UTC database session.
+- Consider `git init` + first commit now, then a CI workflow (lint, typecheck, unit, integration on PostgreSQL 17, `migrate deploy` on a fresh DB).

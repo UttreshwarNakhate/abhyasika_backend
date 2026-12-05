@@ -87,7 +87,7 @@ describe('admin · libraries', () => {
 
   it('lists every readiness problem in one 422', async () => {
     const owner = await createOwner('approved');
-    const { library } = await createLibrary(owner.id, { acceptsOnSite: true, upiVpa: null });
+    const { library } = await createLibrary(owner.id, { acceptsOnSite: true, upiVpa: null, prices: [] });
     const res = await request(app).post(`/api/v1/admin/libraries/${library.id}/approve`).set(admin.auth).send({});
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('LIBRARY_INCOMPLETE');
@@ -102,7 +102,9 @@ describe('admin · libraries', () => {
     const res = await request(app).post(`/api/v1/admin/libraries/${library.id}/approve`).set(admin.auth).send({});
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ status: 'approved', reviewedById: admin.id });
-    expect(res.body.data.prices).toEqual([{ seatType: 'standard', bookingType: 'monthly', paymentMode: 'online_qr', pricePaise: 150000 }]);
+    expect(res.body.data.prices).toEqual([
+      { seatType: 'standard', bookingType: 'monthly', pricePaise: 150000, onSiteExtraPaise: 0, onSitePricePaise: 150000 },
+    ]);
     expect(res.body.data.seatSummary).toEqual([{ status: 'active', seatType: 'standard', count: 2 }]);
     expect(await prisma.notification.count({ where: { userId: owner.id, type: 'library_approve' } })).toBe(1);
   });

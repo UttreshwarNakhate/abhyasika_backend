@@ -8,6 +8,8 @@ const paymentSelect = {
   libraryId: true,
   method: true,
   amountPaise: true,
+  claimedAmountPaise: true,
+  receivedAmountPaise: true,
   status: true,
   payerReference: true,
   proofPath: true,
@@ -15,10 +17,18 @@ const paymentSelect = {
   verifiedById: true,
   verifiedAt: true,
   rejectionReason: true,
-  lateConflict: true,
   createdAt: true,
   updatedAt: true,
-  booking: { select: { bookingRef: true, status: true, studentId: true, student: { select: { name: true, phone: true } } } },
+  booking: {
+    select: {
+      bookingRef: true,
+      status: true,
+      studentId: true,
+      resolutionRequiredAt: true,
+      resolvedAt: true,
+      student: { select: { name: true, phone: true } },
+    },
+  },
   library: { select: { name: true } },
 } satisfies Prisma.PaymentSelect;
 
@@ -28,7 +38,6 @@ export interface PaymentFilters {
   libraryId?: string | undefined;
   bookingId?: string | undefined;
   reference?: string | undefined;
-  lateConflict?: boolean | undefined;
   submittedBefore?: Date | undefined;
 }
 
@@ -39,7 +48,6 @@ export async function listPayments(db: DbClient, f: PaymentFilters, page: Pagina
     ...(f.libraryId !== undefined && { libraryId: f.libraryId }),
     ...(f.bookingId !== undefined && { bookingId: f.bookingId }),
     ...(f.reference !== undefined && { payerReference: f.reference }),
-    ...(f.lateConflict !== undefined && { lateConflict: f.lateConflict }),
     ...(f.submittedBefore !== undefined && { submittedAt: { lt: f.submittedBefore } }),
   };
   const [items, total] = await Promise.all([

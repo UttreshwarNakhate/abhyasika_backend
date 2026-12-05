@@ -17,6 +17,7 @@ const bookingSelect = {
   endDate: true,
   seatType: true,
   unitPricePaise: true,
+  extraChargePaise: true,
   amountPaise: true,
   commissionBp: true,
   commissionPaise: true,
@@ -28,6 +29,11 @@ const bookingSelect = {
   cancelledAt: true,
   cancelledById: true,
   cancelReason: true,
+  resolutionRequiredAt: true,
+  resolutionReason: true,
+  resolvedAt: true,
+  resolvedById: true,
+  resolutionNote: true,
   createdAt: true,
   updatedAt: true,
   student: { select: { name: true, phone: true } },
@@ -41,6 +47,8 @@ const paymentSelect = {
   id: true,
   method: true,
   amountPaise: true,
+  claimedAmountPaise: true,
+  receivedAmountPaise: true,
   status: true,
   payerReference: true,
   proofPath: true,
@@ -48,7 +56,6 @@ const paymentSelect = {
   verifiedById: true,
   verifiedAt: true,
   rejectionReason: true,
-  lateConflict: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.PaymentSelect;
@@ -61,6 +68,9 @@ function buildWhere(f: Omit<ListBookingsQuery, 'page' | 'limit'>): Prisma.Bookin
     ...(f.libraryId !== undefined && { libraryId: f.libraryId }),
     ...(f.studentId !== undefined && { studentId: f.studentId }),
     ...(f.bookingRef !== undefined && { bookingRef: f.bookingRef }),
+    // Open exception cases (G4): flagged and not yet closed by an admin.
+    ...(f.needsResolution === true && { resolutionRequiredAt: { not: null }, resolvedAt: null }),
+    ...(f.needsResolution === false && { OR: [{ resolutionRequiredAt: null }, { resolvedAt: { not: null } }] }),
     // Period overlap with [from, to]: start <= to AND end >= from.
     ...(f.to !== undefined && { startDate: { lte: parseDateOnly(f.to) } }),
     ...(f.from !== undefined && { endDate: { gte: parseDateOnly(f.from) } }),
@@ -97,11 +107,15 @@ export async function cancelBookingRow(
   return count === 1;
 }
 
-/** Closes in-flight payment attempts of a booking. Paid payments are left untouched. */
-export async function failOpenPayments(db: DbClient, bookingId: string, actorId: string, reason: string): Promise<number> {
+/**
+ * Cancels in-flight payment attempts (pending / awaiting verification) of a booking. Verified
+ * payments are left untouched: that money was really received. The reason is kept on the row
+ * (rejection_reason holds the reason for both rejected and cancelled attempts).
+ */
+export async function cancelOpenPayments(db: DbClient, bookingId: string, actorId: string, reason: string): Promise<number> {
   const { count } = await db.payment.updateMany({
-    where: { bookingId, status: { in: ['created', 'submitted'] } },
-    data: { status: 'failed', rejectionReason: reason, updatedBy: actorId },
+    where: { bookingId, status: { in: ['pending', 'awaiting_verification'] } },
+    data: { status: 'cancelled', rejectionReason: reason, updatedBy: actorId },
   });
   return count;
 }

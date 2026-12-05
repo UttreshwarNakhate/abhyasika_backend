@@ -15,3 +15,10 @@ export const optionalReasonBody = z.object({ reason: z.string().trim().min(3).ma
 export const requiredReasonBody = z.object({ reason: z.string().trim().min(3).max(500) });
 
 export type ListOwnersQuery = z.infer<typeof listOwnersQuery>;
+
+// ── Vendor surface (the owner's own profile) ───────────────────────────────────
+
+export const registerOwnerBody = z.object({ businessName: z.string().trim().min(2).max(150) }).strict();
+export const updateOwnerProfileBody = registerOwnerBody;
+
+export type RegisterOwnerBody = z.infer<typeof registerOwnerBody>;

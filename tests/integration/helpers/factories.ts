@@ -60,7 +60,8 @@ export interface LibraryOptions {
   status?: LibraryStatus;
   seats?: number;
   seatType?: string;
-  prices?: { bookingType: 'daily' | 'monthly'; paymentMode: PaymentMode; pricePaise: bigint }[];
+  /** One row per plan; prices both channels (on-site adds onSiteExtraPaise). */
+  prices?: { bookingType: 'daily' | 'monthly'; pricePaise: bigint; onSiteExtraPaise?: bigint }[];
   acceptsOnlineQr?: boolean;
   acceptsOnSite?: boolean;
   upiVpa?: string | null;
@@ -92,7 +93,7 @@ export async function createLibrary(ownerId: string, o: LibraryOptions = {}) {
       data: Array.from({ length: seatCount }, (_, i) => ({ libraryId: library.id, label: `A${i + 1}`, rowNo: 1, colNo: i + 1, seatType })),
     });
   }
-  const prices = o.prices ?? [{ bookingType: 'monthly' as const, paymentMode: 'online_qr' as const, pricePaise: 150_000n }];
+  const prices = o.prices ?? [{ bookingType: 'monthly' as const, pricePaise: 150_000n }];
   if (prices.length > 0) {
     await prisma.libraryPrice.createMany({ data: prices.map((p) => ({ libraryId: library.id, seatType, ...p })) });
   }
@@ -108,15 +109,18 @@ export interface BookingOptions {
   startDate?: string;
   quantity?: number;
   unitPricePaise?: bigint;
+  /** Total on-site extra charge (on_site only). */
+  extraChargePaise?: bigint;
   commissionBp?: number;
   paymentMode?: PaymentMode;
 }
 
-/** A daily booking satisfying every CHECK (period formula, amount formula, commission split). */
+/** A daily booking satisfying every CHECK (period formula, amount = unit × qty + extra, commission split). */
 export async function createBooking(o: BookingOptions) {
   const quantity = o.quantity ?? 1;
   const unit = o.unitPricePaise ?? 100_000n;
-  const amount = unit * BigInt(quantity);
+  const extra = o.extraChargePaise ?? 0n;
+  const amount = unit * BigInt(quantity) + extra;
   const bp = o.commissionBp ?? 1000;
   const commission = (amount * BigInt(bp) + 5_000n) / 10_000n;
   const start = new Date(`${o.startDate ?? '2027-01-01'}T00:00:00.000Z`);
@@ -136,6 +140,7 @@ export async function createBooking(o: BookingOptions) {
       endDate: end,
       seatType: 'standard',
       unitPricePaise: unit,
+      extraChargePaise: extra,
       amountPaise: amount,
       commissionBp: bp,
       commissionPaise: commission,
@@ -149,7 +154,9 @@ export async function createBooking(o: BookingOptions) {
   });
 }
 
+/** An online-QR payment attempt in the given state (claims are submitted 2 days ago). */
 export async function createPayment(booking: { id: string; libraryId: string; amountPaise: bigint }, status: PaymentStatus, verifierId?: string) {
+  const claimed = status !== 'pending' && status !== 'expired';
   return prisma.payment.create({
     data: {
       bookingId: booking.id,
@@ -157,9 +164,13 @@ export async function createPayment(booking: { id: string; libraryId: string; am
       method: 'online_qr',
       amountPaise: booking.amountPaise,
       status,
-      ...(status !== 'created' && { payerReference: randomBytes(6).toString('hex').toUpperCase(), submittedAt: new Date(Date.now() - 2 * 86_400_000) }),
-      ...(status === 'paid' && { verifiedAt: new Date(), verifiedById: verifierId }),
-      ...(status === 'failed' && { rejectionReason: 'not received' }),
+      ...(claimed && {
+        payerReference: randomBytes(6).toString('hex').toUpperCase(),
+        submittedAt: new Date(Date.now() - 2 * 86_400_000),
+        claimedAmountPaise: booking.amountPaise,
+      }),
+      ...(status === 'verified' && { verifiedAt: new Date(), verifiedById: verifierId, receivedAmountPaise: booking.amountPaise }),
+      ...((status === 'rejected' || status === 'cancelled') && { rejectionReason: 'not received' }),
     },
   });
 }

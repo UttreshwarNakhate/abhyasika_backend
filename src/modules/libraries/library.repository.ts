@@ -1,4 +1,4 @@
-import type { LibraryStatus, Prisma } from '../../generated/prisma/client.js';
+import type { BookingType, LibraryStatus, OwnerStatus, Prisma } from '../../generated/prisma/client.js';
 import type { DbClient } from '../../db/transaction.js';
 import { toSkipTake, type PaginationQuery } from '../../shared/http/pagination.js';
 import { normalizeKey } from '../../shared/utils/format.js';
@@ -54,8 +54,8 @@ const libraryDetailSelect = {
   updatedAt: true,
   owner: { select: { businessName: true, status: true, user: { select: { name: true, phone: true } } } },
   prices: {
-    select: { seatType: true, bookingType: true, paymentMode: true, pricePaise: true },
-    orderBy: [{ seatType: 'asc' }, { bookingType: 'asc' }, { paymentMode: 'asc' }],
+    select: { seatType: true, bookingType: true, pricePaise: true, onSiteExtraPaise: true },
+    orderBy: [{ seatType: 'asc' }, { bookingType: 'asc' }],
   },
 } satisfies Prisma.LibrarySelect;
 
@@ -96,7 +96,7 @@ export async function loadReadinessFacts(
       upiVpa: true,
       paymentQrPath: true,
       owner: { select: { status: true } },
-      prices: { select: { seatType: true, bookingType: true, paymentMode: true } },
+      prices: { select: { seatType: true, bookingType: true } },
     },
   });
   if (library === null) return null;
@@ -123,4 +123,117 @@ export async function updateLibraryStatus(
     data: { ...data, reviewedAt: new Date(), updatedBy: data.reviewedById },
   });
   return count === 1;
+}
+
+// ── Owner (vendor) surface ─────────────────────────────────────────────────────
+
+export async function listOwnLibraries(db: DbClient, ownerId: string) {
+  return db.library.findMany({
+    where: { ownerId },
+    select: {
+      id: true,
+      name: true,
+      city: true,
+      area: true,
+      status: true,
+      isAcceptingBookings: true,
+      rejectionReason: true,
+      submittedAt: true,
+      reviewedAt: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
+export interface OwnedLibraryLock {
+  status: LibraryStatus;
+  isAcceptingBookings: boolean;
+  ownerStatus: OwnerStatus;
+}
+
+/**
+ * Loads and row-locks a library only if it belongs to `ownerId`. Every owner write starts here,
+ * so ownership is checked and concurrent owner/admin changes to the same library are serialised.
+ * null = missing or someone else's (callers answer 404 either way: no existence leak).
+ */
+export async function lockOwnedLibrary(db: DbClient, ownerId: string, libraryId: string): Promise<OwnedLibraryLock | null> {
+  const rows = await db.$queryRaw<OwnedLibraryLock[]>`
+    SELECT l.status::text AS "status", l.is_accepting_bookings AS "isAcceptingBookings", o.status::text AS "ownerStatus"
+    FROM libraries l
+    JOIN owner_profiles o ON o.user_id = l.owner_id
+    WHERE l.id = ${libraryId}::uuid AND l.owner_id = ${ownerId}::uuid
+    FOR UPDATE OF l`;
+  return rows[0] ?? null;
+}
+
+/** Lightweight ownership check for reads. */
+export async function findOwnedLibrary(db: DbClient, ownerId: string, libraryId: string) {
+  return db.library.findFirst({
+    where: { id: libraryId, ownerId },
+    select: {
+      id: true,
+      status: true,
+      acceptsOnlineQr: true,
+      acceptsOnSite: true,
+      upiVpa: true,
+      upiPayeeName: true,
+      paymentQrPath: true,
+      updatedAt: true,
+    },
+  });
+}
+
+export async function insertLibrary(db: DbClient, data: Prisma.LibraryUncheckedCreateInput): Promise<{ id: string }> {
+  return db.library.create({ data, select: { id: true } });
+}
+
+export async function updateLibrary(db: DbClient, libraryId: string, data: Prisma.LibraryUncheckedUpdateInput): Promise<void> {
+  await db.library.update({ where: { id: libraryId }, data });
+}
+
+/** Conditional submit for review. Returns false if the status is no longer one of `from`. */
+export async function markLibrarySubmitted(db: DbClient, libraryId: string, from: readonly LibraryStatus[], actorId: string): Promise<boolean> {
+  const { count } = await db.library.updateMany({
+    where: { id: libraryId, status: { in: [...from] } },
+    data: { status: 'pending', submittedAt: new Date(), rejectionReason: null, updatedBy: actorId },
+  });
+  return count === 1;
+}
+
+// ── Prices ─────────────────────────────────────────────────────────────────────
+
+const priceSelect = { seatType: true, bookingType: true, pricePaise: true, onSiteExtraPaise: true, updatedAt: true } as const;
+
+export async function listPrices(db: DbClient, libraryId: string) {
+  return db.libraryPrice.findMany({ where: { libraryId }, select: priceSelect, orderBy: [{ seatType: 'asc' }, { bookingType: 'asc' }] });
+}
+
+export async function findPrice(db: DbClient, libraryId: string, seatType: string, bookingType: BookingType) {
+  return db.libraryPrice.findUnique({
+    where: { libraryId_seatType_bookingType: { libraryId, seatType, bookingType } },
+    select: priceSelect,
+  });
+}
+
+export interface PriceRowInput {
+  seatType: string;
+  bookingType: BookingType;
+  pricePaise: bigint;
+  onSiteExtraPaise: bigint;
+}
+
+/** Makes the stored matrix equal `rows`: removes missing rows, upserts the rest. Call inside a transaction. */
+export async function replacePriceRows(db: DbClient, libraryId: string, rows: readonly PriceRowInput[], actorId: string): Promise<void> {
+  await db.libraryPrice.deleteMany({
+    where: { libraryId, NOT: { OR: rows.map((r) => ({ seatType: r.seatType, bookingType: r.bookingType })) } },
+  });
+  for (const r of rows) {
+    await db.libraryPrice.upsert({
+      where: { libraryId_seatType_bookingType: { libraryId, seatType: r.seatType, bookingType: r.bookingType } },
+      create: { libraryId, ...r, createdBy: actorId, updatedBy: actorId },
+      update: { pricePaise: r.pricePaise, onSiteExtraPaise: r.onSiteExtraPaise, updatedBy: actorId },
+    });
+  }
 }

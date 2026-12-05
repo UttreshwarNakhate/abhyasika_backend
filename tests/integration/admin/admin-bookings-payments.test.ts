@@ -46,12 +46,12 @@ describe('admin · bookings', () => {
   it('cancels a confirmed booking, frees the seat and leaves the paid payment for an offline refund', async () => {
     const { library, seat, student, owner } = await setup();
     const booking = await createBooking({ studentId: student.id, libraryId: library.id, seatId: seat.id, startDate: '2027-05-01' });
-    await createPayment(booking, 'paid', owner.id);
+    await createPayment(booking, 'verified', owner.id);
 
     const res = await request(app).post(`/api/v1/admin/bookings/${booking.id}/cancel`).set(admin.auth).send({ reason: 'Duplicate booking' });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ status: 'cancelled', cancelledById: admin.id, cancelReason: 'Duplicate booking' });
-    expect(res.body.data.payments[0].status).toBe('paid');
+    expect(res.body.data.payments[0].status).toBe('verified');
 
     // The exclusion constraint no longer counts the cancelled booking: the same seat/date is bookable.
     const other = await createStudent();
@@ -61,13 +61,13 @@ describe('admin · bookings', () => {
     expect(ownerNote.data).toMatchObject({ refundRequired: true });
   });
 
-  it('fails in-flight payment attempts when cancelling a submitted booking', async () => {
+  it('cancels in-flight payment attempts when cancelling a submitted booking', async () => {
     const { library, seat, student } = await setup();
     const booking = await createBooking({ studentId: student.id, libraryId: library.id, seatId: seat.id, status: 'payment_submitted' });
-    const payment = await createPayment(booking, 'submitted');
+    const payment = await createPayment(booking, 'awaiting_verification');
     await request(app).post(`/api/v1/admin/bookings/${booking.id}/cancel`).set(admin.auth).send({ reason: 'Fraudulent UTR' }).expect(200);
     const after = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
-    expect(after).toMatchObject({ status: 'failed', updatedBy: admin.id });
+    expect(after).toMatchObject({ status: 'cancelled', updatedBy: admin.id });
     expect(after.rejectionReason).toContain('Fraudulent UTR');
   });
 
@@ -84,9 +84,9 @@ describe('admin · payments', () => {
   it('finds UTRs awaiting verification beyond the SLA', async () => {
     const { library, seat, seat2, student } = await setup();
     const stale = await createBooking({ studentId: student.id, libraryId: library.id, seatId: seat.id, status: 'payment_submitted' });
-    await createPayment(stale, 'submitted'); // factory submits 2 days ago; default SLA is 24h
+    await createPayment(stale, 'awaiting_verification'); // factory submits 2 days ago; default SLA is 24h
     const fresh = await createBooking({ studentId: student.id, libraryId: library.id, seatId: seat2.id, status: 'payment_submitted' });
-    const freshPayment = await createPayment(fresh, 'submitted');
+    const freshPayment = await createPayment(fresh, 'awaiting_verification');
     await prisma.payment.update({ where: { id: freshPayment.id }, data: { submittedAt: new Date() } });
 
     const res = await request(app).get('/api/v1/admin/payments?overdue=true').set(admin.auth);
@@ -98,8 +98,14 @@ describe('admin · payments', () => {
   it('returns payment details with booking and student', async () => {
     const { library, seat, student, owner } = await setup();
     const booking = await createBooking({ studentId: student.id, libraryId: library.id, seatId: seat.id });
-    const payment = await createPayment(booking, 'paid', owner.id);
+    const payment = await createPayment(booking, 'verified', owner.id);
     const res = await request(app).get(`/api/v1/admin/payments/${payment.id}`).set(admin.auth);
-    expect(res.body.data).toMatchObject({ id: payment.id, status: 'paid', booking: { bookingRef: booking.bookingRef } });
+    expect(res.body.data).toMatchObject({
+      id: payment.id,
+      status: 'verified',
+      claimedAmountPaise: 100000,
+      receivedAmountPaise: 100000,
+      booking: { bookingRef: booking.bookingRef },
+    });
   });
 });

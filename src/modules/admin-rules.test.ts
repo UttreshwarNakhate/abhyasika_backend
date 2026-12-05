@@ -44,10 +44,8 @@ describe('library readiness', () => {
     paymentQrPath: null,
     activeSeatTypes: ['standard', 'ac'],
     prices: [
-      { seatType: 'standard', bookingType: 'monthly', paymentMode: 'online_qr' },
-      { seatType: 'standard', bookingType: 'monthly', paymentMode: 'on_site' },
-      { seatType: 'ac', bookingType: 'daily', paymentMode: 'online_qr' },
-      { seatType: 'ac', bookingType: 'monthly', paymentMode: 'on_site' },
+      { seatType: 'standard', bookingType: 'monthly' },
+      { seatType: 'ac', bookingType: 'daily' },
     ],
   };
 
@@ -59,10 +57,10 @@ describe('library readiness', () => {
     const problems = findReadinessProblems({
       ...ready,
       upiVpa: null,
-      prices: ready.prices.filter((p) => !(p.seatType === 'ac' && p.paymentMode === 'on_site')),
+      prices: ready.prices.filter((p) => p.seatType !== 'ac'),
     });
     expect(problems.map((p) => p.code).sort()).toEqual(['MISSING_PRICE', 'NO_ONLINE_PAYEE']);
-    expect(problems.find((p) => p.code === 'MISSING_PRICE')).toMatchObject({ seatType: 'ac', paymentMode: 'on_site' });
+    expect(problems.find((p) => p.code === 'MISSING_PRICE')).toMatchObject({ seatType: 'ac' });
   });
 
   it('requires seats and at least one payment mode', () => {
@@ -70,9 +68,14 @@ describe('library readiness', () => {
     expect(codes).toEqual(['NO_ACTIVE_SEATS', 'NO_PAYMENT_MODE']);
   });
 
-  it('ignores prices for modes the library does not accept', () => {
-    const onlineOnly = { ...ready, acceptsOnSite: false, prices: ready.prices.filter((p) => p.paymentMode === 'online_qr') };
-    expect(findReadinessProblems(onlineOnly)).toEqual([]);
+  it('one price row per seat type covers both payment channels', () => {
+    const onSiteOnly = { ...ready, acceptsOnlineQr: false, upiVpa: null };
+    expect(findReadinessProblems(onSiteOnly)).toEqual([]);
+  });
+
+  it('ignores prices for seat types with no active seats', () => {
+    const extraPrice = { ...ready, prices: [...ready.prices, { seatType: 'cabin', bookingType: 'monthly' as const }] };
+    expect(findReadinessProblems(extraPrice)).toEqual([]);
   });
 });
 

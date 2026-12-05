@@ -5,14 +5,14 @@ function countsBy<K extends string>(rows: { key: K; count: number }[]): Record<s
 }
 
 export async function loadAdminStats(db: DbClient, overdueBefore: Date) {
-  const [roles, owners, libraries, bookings, payments, overdueVerifications, lateConflicts, money] = await Promise.all([
+  const [roles, owners, libraries, bookings, payments, overdueVerifications, bookingsNeedingResolution, money] = await Promise.all([
     db.userRole.groupBy({ by: ['roleCode'], _count: { _all: true } }),
     db.ownerProfile.groupBy({ by: ['status'], _count: { _all: true } }),
     db.library.groupBy({ by: ['status'], _count: { _all: true } }),
     db.booking.groupBy({ by: ['status'], _count: { _all: true } }),
     db.payment.groupBy({ by: ['status'], _count: { _all: true } }),
-    db.payment.count({ where: { status: 'submitted', submittedAt: { lt: overdueBefore } } }),
-    db.payment.count({ where: { lateConflict: true } }),
+    db.payment.count({ where: { status: 'awaiting_verification', submittedAt: { lt: overdueBefore } } }),
+    db.booking.count({ where: { resolutionRequiredAt: { not: null }, resolvedAt: null } }),
     db.$queryRaw<{ gross: bigint; commission: bigint; owner_net: bigint; settled: bigint }[]>`
       SELECT
         COALESCE((SELECT SUM(amount_paise)       FROM bookings WHERE status = 'confirmed'), 0)::bigint AS gross,
@@ -28,7 +28,7 @@ export async function loadAdminStats(db: DbClient, overdueBefore: Date) {
     bookingsByStatus: countsBy(bookings.map((r) => ({ key: r.status, count: r._count._all }))),
     paymentsByStatus: countsBy(payments.map((r) => ({ key: r.status, count: r._count._all }))),
     overdueVerifications,
-    lateConflicts,
+    bookingsNeedingResolution,
     money: money[0] ?? { gross: 0n, commission: 0n, owner_net: 0n, settled: 0n },
   };
 }
